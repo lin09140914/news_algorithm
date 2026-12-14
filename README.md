@@ -1,4 +1,4 @@
-# 新聞動態牆推薦：logistic regression 與神經網路的比較
+# 新聞動態牆排序：梯度提升與神經網路在 MIND 資料上的比較
 
 資料科學導論期末專題｜第 3 組｜林蘇彥、林子翔（國立中央大學數學系）
 
@@ -8,23 +8,27 @@
 
 ## 研究問題
 
-使用同一組特徵、同一份訓練資料時，非線性的 MLP 比線性的 logistic regression 好多少？
+使用同一組特徵、同一份訓練資料時，神經網路（MLP）有沒有比梯度提升樹（LightGBM）好？在什麼情況下比較好？
 
 ## 方法
 
 | 項目 | 內容 |
 | :---- | :---- |
-| 自己實作（C++ Eigen） | cosine 相似度、logistic regression、2 層 MLP |
-| 對照模型 | Random、Popularity、Naive Bayes、LightGBM |
+| 主要比較 | LightGBM、MLP（PyTorch） |
+| 參考模型 | logistic regression、Naive Bayes |
+| 基準 | Random、Popularity |
 | 特徵 | 內容、使用者歷史、熱門度與時間（點擊率用 Beta–Binomial 平滑） |
 | 指標 | AUC、MRR、nDCG@5/10、Hit Rate@5 |
 | 實驗 | 模型比較、消融、冷啟動、類別不平衡處理 |
 
+全部用 Python 實作。
+
 ```text
 MIND-small
-  → [Python]    讀檔、切分、特徵、TF-IDF＋SVD
-  → [C++ Eigen] 相似度、標準化、訓練 LR / MLP、現場算分
-  → [Python]    排序、指標、圖表、demo
+  → 讀檔、展開、時間切分
+  → 特徵（內容、歷史、熱門度與時間）
+  → LightGBM、MLP、參考模型與基準
+  → 指標、圖表、demo（現場算分）
 ```
 
 細節、介面格式與驗收標準見 [規格書.md](規格書.md)。
@@ -33,17 +37,15 @@ MIND-small
 
 ```text
 data/raw/         MIND-small 原始檔（不上傳）
-data/processed/   矩陣檔（不上傳）
-python/           讀檔、特徵、對照模型、評分、demo
-cpp/              Eigen 實作
-tests/            指標與資料洩漏測試
+data/processed/   特徵矩陣（不上傳）
+python/           讀檔、特徵、模型、評分、demo
+tests/            指標、資料洩漏、打亂標籤測試
 results/          指標表與圖
 ```
 
 ## 環境
 
-- Python 3.13：numpy、pandas、scikit-learn、matplotlib、lightgbm
-- C++17、Eigen 3.4、CMake
+Python 3.13：numpy、pandas、scikit-learn、matplotlib、lightgbm、pyarrow、torch（CPU 版即可）
 
 ## 資料
 
@@ -60,8 +62,8 @@ data/raw/dev/     behaviors.tsv、news.tsv
 
 | 成員 | 負責 |
 | :---- | :---- |
-| 林子翔 | 資料、特徵、評估、demo（Python） |
-| 林蘇彥 | 相似度、模型、實驗（C++ Eigen） |
+| 林子翔 | 資料、熱門度特徵、LightGBM、基準、評分、demo |
+| 林蘇彥 | 內容與歷史特徵、LR、MLP、模型比較、消融 |
 
 ## 參考資料
 
