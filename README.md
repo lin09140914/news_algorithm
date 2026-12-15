@@ -4,7 +4,7 @@
 
 用微軟公開的 [MIND-small](https://msnews.github.io/) 新聞點擊資料，預測使用者會不會點每一篇候選新聞，再依分數排序，模擬社群的動態牆。
 
-> **目前狀態（2026-12-15）**：程式只有新聞層級的內容特徵（`python/feat_content.py`），用假資料測試過，還沒跑過 MIND。測試：`python tests/test_feat_content.py`。
+> **目前狀態（2026-12-15）**：有內容與使用者歷史特徵（`python/feat_content.py`），新聞層級的部分跑過完整 MIND-small，歷史特徵用 val 那天的資料檢查過；熱門度特徵和模型尚未完成。測試：`python tests/test_feat_content.py`。
 
 ## 研究問題
 
@@ -31,7 +31,7 @@ MIND-small
   → 指標、圖表、demo（現場算分）
 ```
 
-細節、介面格式與驗收標準見 [規格書.md](規格書.md)。
+細節、介面格式與驗收標準見 [規格書.md](規格書.md)，決定的原因和進度見 [決策紀錄.md](決策紀錄.md)。
 
 ## 預計的目錄結構
 

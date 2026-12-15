@@ -45,6 +45,82 @@ def title_vectors(train_titles, all_titles, dim=50, min_df=2, seed=42):
     return svd.transform(tfidf.transform(all_titles)).astype(np.float32)
 
 
+def unit_rows(vectors):
+    """每列除以自己的長度；全零列保持全零。"""
+    norm = np.linalg.norm(vectors, axis=1, keepdims=True)
+    return np.divide(vectors, norm, out=np.zeros_like(vectors), where=norm > 0)
+
+
+def history_stats(hist, news, vectors, vocab, last=50):
+    """每次曝光算一次的歷史統計。hist[k] 是 imp_idx = k 的歷史 news_idx 清單。
+
+    篇數和類別分布看全部歷史；平均向量只取最近 last 篇。沒有歷史就全部是 0。
+    """
+    n = len(hist)
+    count = np.fromiter((len(h) for h in hist), np.int64, n)
+    owner = np.repeat(np.arange(n), count)
+    items = np.fromiter((i for h in hist for i in h), np.int64, count.sum())
+
+    def distribution(column, width):
+        ids = news[column].to_numpy()[items]
+        table = np.bincount(owner * width + ids, minlength=n * width).reshape(n, width)
+        return (table / np.maximum(count, 1)[:, None]).astype(np.float32)
+
+    unit = unit_rows(vectors)
+    mean_vec = np.zeros((n, vectors.shape[1]), np.float32)
+    for k, h in enumerate(hist):
+        if len(h):
+            mean_vec[k] = unit[h[-last:]].mean(axis=0)
+
+    return {
+        "log_count": np.log1p(count).astype(np.float32),
+        "cat_dist": distribution("cat_idx", len(vocab["category"]) + 1),
+        "sub_dist": distribution("sub_idx", len(vocab["subcategory"]) + 1),
+        "mean_vec": mean_vec,
+    }
+
+
+def feature_columns(vocab, dim=50):
+    """sample_features 的欄位名稱和所屬特徵組，順序一致（消融實驗用）。"""
+    cats = list(vocab["category"]) + ["unknown"]
+    content = ([f"cat_{c}" for c in cats] + [f"title_vec_{i:02d}" for i in range(dim)]
+               + ["title_len", "abstract_len"])
+    history = (["hist_log_count"] + [f"hist_cat_{c}" for c in cats]
+               + ["cand_cat_share", "cand_sub_share", "title_sim"])
+    return ([{"name": c, "group": "content"} for c in content]
+            + [{"name": c, "group": "history"} for c in history])
+
+
+def sample_features(imp_idx, news_idx, stats, news, vectors, vocab, chunk=500_000):
+    """每一列（曝光, 候選新聞）的內容和歷史特徵，float32、未標準化。
+
+    imp_idx、news_idx 可以只給一部分列（例如下採樣之後），省記憶體。
+    """
+    imp_idx, news_idx = np.asarray(imp_idx), np.asarray(news_idx)
+    n_cat = len(vocab["category"]) + 1
+    cat = news.cat_idx.to_numpy()
+    sub = news.sub_idx.to_numpy()
+    lengths = news[["title_len", "abstract_len"]].to_numpy(np.float32)
+    unit = unit_rows(vectors)
+    one_hot = np.eye(n_cat, dtype=np.float32)
+
+    width = len(feature_columns(vocab, vectors.shape[1]))
+    out = np.empty((len(imp_idx), width), np.float32)
+    for start in range(0, len(imp_idx), chunk):
+        i = imp_idx[start:start + chunk]
+        j = news_idx[start:start + chunk]
+        # unknown 類別混了不同的新類別，算占比沒有意義，填 0
+        cat_share = np.where(cat[j] < n_cat - 1, stats["cat_dist"][i, cat[j]], 0)
+        sub_share = np.where(sub[j] < len(vocab["subcategory"]), stats["sub_dist"][i, sub[j]], 0)
+        # 和歷史每一篇的 cosine 取平均 = 單位向量和平均單位向量的內積
+        sim = np.einsum("nd,nd->n", unit[j], stats["mean_vec"][i])
+        out[start:start + chunk] = np.column_stack([
+            one_hot[cat[j]], vectors[j], lengths[j],
+            stats["log_count"][i], stats["cat_dist"][i], cat_share, sub_share, sim,
+        ])
+    return out
+
+
 def build(train_tsv, dev_tsv, out_dir, dim=50, min_df=2):
     train = read_news(train_tsv)
     news = pd.concat([train, read_news(dev_tsv)], ignore_index=True)

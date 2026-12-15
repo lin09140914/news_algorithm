@@ -63,6 +63,42 @@ def test_build():
         assert np.allclose(vectors[:4], other[:4])
 
 
+def test_history_features():
+    import pandas as pd
+
+    vocab = {"category": ["news", "sports"], "subcategory": ["election", "nba"]}
+    # 新聞 0、1 是體育，2 是政治，3 是沒見過的類別而且向量全零
+    news = pd.DataFrame({"cat_idx": [1, 1, 0, 2], "sub_idx": [1, 1, 0, 2],
+                         "title_len": [5, 4, 3, 2], "abstract_len": [1, 0, 2, 2]})
+    vectors = np.array([[2, 0], [1, 1], [0, 3], [0, 0]], np.float32)
+    hist = [[0, 2], [], [3] + [2] * 50]  # 一般、沒有歷史、超過 50 篇
+
+    stats = feat_content.history_stats(hist, news, vectors, vocab)
+    X = feat_content.sample_features([0, 0, 1, 2, 2], [1, 3, 0, 2, 3], stats,
+                                     news, vectors, vocab, chunk=2)
+    names = [c["name"] for c in feat_content.feature_columns(vocab, dim=2)]
+    col = lambda name: X[:, names.index(name)]
+    K = len(vocab["category"]) + 1
+    assert X.shape == (5, len(names)) == (5, 2 * K + 2 + 6) and X.dtype == np.float32
+    assert not np.isnan(X).any()
+
+    # 候選 1 對歷史 [0, 2]：兩個 cosine 都是 1/sqrt(2)
+    assert np.isclose(col("title_sim")[0], 1 / np.sqrt(2))
+    assert col("cand_cat_share")[0] == 0.5 and col("cand_sub_share")[0] == 0.5
+    # 候選 3 是 unknown：占比和相似度都是 0
+    assert col("cand_cat_share")[1] == 0 and col("title_sim")[1] == 0
+
+    # 沒有歷史：歷史特徵全部是 0
+    history = [i for i, c in enumerate(feat_content.feature_columns(vocab, 2)) if c["group"] == "history"]
+    assert np.all(X[2, history] == 0)
+
+    # 超過 50 篇：相似度只看最後 50 篇（全是新聞 2），篇數和分布看全部 51 篇
+    assert np.isclose(col("title_sim")[3], 1.0)
+    assert np.isclose(col("hist_log_count")[3], np.log1p(51))
+    assert np.isclose(col("hist_cat_unknown")[3], 1 / 51)
+
+
 if __name__ == "__main__":
     test_build()
+    test_history_features()
     print("OK")
