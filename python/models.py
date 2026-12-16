@@ -181,8 +181,10 @@ def run(kind, data_dir, out_dir, seeds=(42,), lr=0.05, l2=1e-4, hidden=64,
     log(f"訓練 {len(y)} 列（{imbalance}），val {len(val[1])} 列，{X.shape[1]} 維")
 
     results = {}
+    # 下採樣是預設，檔名不加記號；其他做法加上名稱，E4 三種才不會互相覆蓋
+    base = kind if imbalance == "downsample" else f"{kind}_{imbalance}"
     for seed in (seeds[:1] if kind == "lr" else seeds):
-        name = "lr" if kind == "lr" else f"mlp_s{seed}"
+        name = base if kind == "lr" else f"{base}_s{seed}"
         log(f"{name}：lr={lr} λ={l2}" + (f" hidden={hidden}" if kind == "mlp" else ""))
         torch.manual_seed(seed)
         model = make_model(kind, X.shape[1], hidden)
@@ -205,7 +207,7 @@ def run(kind, data_dir, out_dir, seeds=(42,), lr=0.05, l2=1e-4, hidden=64,
             raise ValueError("--sklearn-check 只用在 LR，而且 λ 要大於 0")
         other = sklearn_val_auc(X, y, val, l2, pos_weight)
         results["sklearn_lr"] = other
-        log(f"V6  scikit-learn val AUC {other:.4f}，差距 {abs(other - results['lr']):.4f}（要小於 0.005）")
+        log(f"V6  scikit-learn val AUC {other:.4f}，差距 {abs(other - results[base]):.4f}（要小於 0.005）")
     return results
 
 
