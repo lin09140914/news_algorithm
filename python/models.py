@@ -114,11 +114,13 @@ def training_data(data_dir, mean, std, imbalance):
 
 
 def train(model, X, y, val, seed, lr=0.05, l2=1e-4, decay=0.7, batch=1024, epochs=20,
-          patience=3, pos_weight=1.0, log=print):
+          patience=None, pos_weight=1.0, log=print):
     """mini-batch SGD（momentum 0.9），學習率每個 epoch 乘 decay。
 
     固定學習率時 val AUC 會上下跳，挑最好的一次等於挑雜訊。
-    val AUC 連續 patience 次沒進步就停，取最好的一次。
+    預設跑滿 epochs 個 epoch，取 val AUC 最高的那一次（決策紀錄 D14）。
+    patience 給整數時，val AUC 連續這麼多次沒進步就提早停；前幾個 epoch 的 val AUC 會小幅起伏，
+    patience=3 曾讓一個 seed 在第 4 個 epoch 就停下來。
 
     val 是 (標準化後的 X, y, group)。
     """
@@ -150,7 +152,7 @@ def train(model, X, y, val, seed, lr=0.05, l2=1e-4, decay=0.7, batch=1024, epoch
             best_auc, best_state, waited = auc, copy.deepcopy(model.state_dict()), 0
         else:
             waited += 1
-            if waited >= patience:
+            if patience is not None and waited >= patience:
                 break
     model.load_state_dict(best_state)
     return best_auc, history
