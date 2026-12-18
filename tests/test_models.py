@@ -63,7 +63,7 @@ def test_training():
         assert np.allclose(np.load(out / "scores" / "scores_mlp_s42_val.npy"), batch, atol=1e-6)
 
         # 另外兩種不平衡處理也能跑
-        for imbalance in ("none", "weight"):
+        for imbalance in ("none", "downsample"):
             assert models.run("lr", d, out, imbalance=imbalance, epochs=3, log=quiet)[f"lr_{imbalance}"] > 0.6
             assert (out / "scores" / f"scores_lr_{imbalance}_val.npy").exists()
         # 預設做法的檔案不能被其他做法蓋掉

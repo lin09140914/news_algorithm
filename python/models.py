@@ -24,6 +24,8 @@ from torch import nn
 from build import downsample
 from feat_content import ROOT
 
+DEFAULT_IMBALANCE = "weight"  # E4 定案（決策紀錄 D13）
+
 
 def fit_scaler(X, chunk=500_000):
     """train 全部列（不下採樣）的平均和標準差。整欄是常數時標準差設 1。"""
@@ -165,7 +167,7 @@ def sklearn_val_auc(X, y, val, l2, pos_weight=1.0):
 
 
 def run(kind, data_dir, out_dir, seeds=(42,), lr=0.05, l2=1e-4, hidden=64,
-        imbalance="downsample", epochs=20, splits=("val",), sklearn_check=False, log=print,
+        imbalance=DEFAULT_IMBALANCE, epochs=20, splits=("val",), sklearn_check=False, log=print,
         decay=0.7):
     data_dir, out_dir = Path(data_dir), Path(out_dir)
     weights, scores = out_dir / "weights", out_dir / "scores"
@@ -181,8 +183,8 @@ def run(kind, data_dir, out_dir, seeds=(42,), lr=0.05, l2=1e-4, hidden=64,
     log(f"訓練 {len(y)} 列（{imbalance}），val {len(val[1])} 列，{X.shape[1]} 維")
 
     results = {}
-    # 下採樣是預設，檔名不加記號；其他做法加上名稱，E4 三種才不會互相覆蓋
-    base = kind if imbalance == "downsample" else f"{kind}_{imbalance}"
+    # 預設做法的檔名不加記號；其他做法加上名稱，E4 三種才不會互相覆蓋
+    base = kind if imbalance == DEFAULT_IMBALANCE else f"{kind}_{imbalance}"
     for seed in (seeds[:1] if kind == "lr" else seeds):
         name = base if kind == "lr" else f"{base}_s{seed}"
         log(f"{name}：lr={lr} λ={l2}" + (f" hidden={hidden}" if kind == "mlp" else ""))
@@ -221,7 +223,7 @@ def main():
     parser.add_argument("--l2", type=float, default=1e-4)
     parser.add_argument("--decay", type=float, default=0.7, help="每個 epoch 學習率乘上這個數")
     parser.add_argument("--hidden", type=int, default=64)
-    parser.add_argument("--imbalance", choices=["downsample", "none", "weight"], default="downsample")
+    parser.add_argument("--imbalance", choices=["downsample", "none", "weight"], default=DEFAULT_IMBALANCE)
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--splits", nargs="+", default=["val"])
     parser.add_argument("--sklearn-check", action="store_true")
