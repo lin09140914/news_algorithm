@@ -21,7 +21,7 @@ from sklearn.naive_bayes import GaussianNB
 
 from build import downsample
 from feat_content import ROOT
-from models import group_auc
+from models import DEFAULT_IMBALANCE, group_auc
 
 MODELS = ["random", "popularity", "nb", "lgbm"]
 
@@ -43,7 +43,12 @@ def in_chunks(predict, X, chunk=500_000):
 
 def train_nb(X, y, pos_weight=1.0):
     """正類權重只會讓所有分數加上同一個數，所以 weight 和 none 的排序相同。"""
-    return GaussianNB().fit(X, y, sample_weight=np.where(y == 1, pos_weight, 1.0))
+    nb = GaussianNB()
+    for s in range(0, len(y), 500_000):  # 分批累加平均和變異數，全部列一次算記憶體不夠
+        part = y[s:s + 500_000]
+        nb.partial_fit(np.asarray(X[s:s + 500_000]), part, classes=[0, 1],
+                       sample_weight=np.where(part == 1, pos_weight, 1.0))
+    return nb
 
 
 def nb_score(model, X):
@@ -52,9 +57,11 @@ def nb_score(model, X):
     return log_prob[:, 1] - log_prob[:, 0]
 
 
-def train_lgbm(X, y, val, pos_weight=1.0, num_leaves=31, lr=0.05, min_leaf=20,
+def train_lgbm(X, y, val, pos_weight=1.0, num_leaves=15, lr=0.1, min_leaf=500,
                rounds=2000, patience=50, seed=42, log=print):
-    """val 是 (X, y, group)。每加一棵樹就算 val AUC，連續 patience 棵沒進步就停，取最好的一次。
+    """參數預設值是 27 組調參選出的最佳組合（results/e4_imbalance.md）。
+
+    val 是 (X, y, group)。每加一棵樹就算 val AUC，連續 patience 棵沒進步就停，取最好的一次。
 
     用的是每次曝光的平均 AUC（group_auc），和 MLP 停止訓練的標準相同。
     """
@@ -73,7 +80,7 @@ def train_lgbm(X, y, val, pos_weight=1.0, num_leaves=31, lr=0.05, min_leaf=20,
     return model, auc
 
 
-def run(data_dir, out_dir, names=MODELS, splits=("val",), imbalance="downsample", seed=42,
+def run(data_dir, out_dir, names=MODELS, splits=("val",), imbalance=DEFAULT_IMBALANCE, seed=42,
         log=print, **lgbm_params):
     data_dir, out_dir = Path(data_dir), Path(out_dir)
     weights, scores = out_dir / "weights", out_dir / "scores"
@@ -115,10 +122,10 @@ def main():
     parser.add_argument("--data", type=Path, default=ROOT / "data" / "processed")
     parser.add_argument("--out", type=Path, default=ROOT / "results")
     parser.add_argument("--splits", nargs="+", default=["val"])
-    parser.add_argument("--imbalance", choices=["downsample", "none", "weight"], default="downsample")
-    parser.add_argument("--num-leaves", type=int, default=31)
-    parser.add_argument("--lr", type=float, default=0.05)
-    parser.add_argument("--min-leaf", type=int, default=20)
+    parser.add_argument("--imbalance", choices=["downsample", "none", "weight"], default=DEFAULT_IMBALANCE)
+    parser.add_argument("--num-leaves", type=int, default=15)
+    parser.add_argument("--lr", type=float, default=0.1)
+    parser.add_argument("--min-leaf", type=int, default=500)
     args = parser.parse_args()
 
     needed = [f"{k}_{s}.npy" for s in sorted({"train", "val", *args.splits}) for k in ("X", "y", "group")]
