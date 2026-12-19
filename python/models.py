@@ -114,7 +114,7 @@ def training_data(data_dir, mean, std, imbalance):
 
 
 def train(model, X, y, val, seed, lr=0.05, l2=1e-4, decay=0.7, batch=1024, epochs=20,
-          patience=None, pos_weight=1.0, log=print):
+          patience=None, pos_weight=1.0, weight=None, log=print):
     """mini-batch SGD（momentum 0.9），學習率每個 epoch 乘 decay。
 
     固定學習率時 val AUC 會上下跳，挑最好的一次等於挑雜訊。
@@ -122,16 +122,20 @@ def train(model, X, y, val, seed, lr=0.05, l2=1e-4, decay=0.7, batch=1024, epoch
     patience 給整數時，val AUC 連續這麼多次沒進步就提早停；前幾個 epoch 的 val AUC 會小幅起伏，
     patience=3 曾讓一個 seed 在第 4 個 epoch 就停下來。
 
-    val 是 (標準化後的 X, y, group)。
+    val 是 (標準化後的 X, y, group)。val 給 None 時不看 val，跑滿 epochs 後直接用最後一次的權重
+    （V13 打亂標籤用：val 的標籤是真的，拿來挑 epoch 等於放進正確答案）。
+    weight 給每一列各自的權重（V13 的「曝光內權重相等」用）；有給時 pos_weight 不使用。
     """
     X_t, y_t = torch.from_numpy(X), torch.from_numpy(y)
+    w_t = None if weight is None else torch.from_numpy(np.asarray(weight, np.float32))
     params = [
         {"params": [p for p in model.parameters() if p.dim() > 1], "weight_decay": l2},
         {"params": [p for p in model.parameters() if p.dim() == 1], "weight_decay": 0.0},  # 截距不懲罰
     ]
     optimizer = torch.optim.SGD(params, lr=lr, momentum=0.9)
     scheduler = torch.optim.lr_scheduler.ExponentialLR(optimizer, decay)
-    loss_fn = nn.BCEWithLogitsLoss(pos_weight=torch.tensor(pos_weight))
+    loss_fn = nn.BCEWithLogitsLoss(pos_weight=torch.tensor(pos_weight),
+                                   reduction="mean" if w_t is None else "none")
     shuffle = torch.Generator().manual_seed(seed)
 
     best_auc, best_state, waited, history = -1.0, None, 0, []
@@ -141,19 +145,25 @@ def train(model, X, y, val, seed, lr=0.05, l2=1e-4, decay=0.7, batch=1024, epoch
         for rows in torch.randperm(len(y_t), generator=shuffle).split(batch):
             optimizer.zero_grad()
             loss = loss_fn(model(X_t[rows]).squeeze(1), y_t[rows])
+            if w_t is not None:
+                loss = (loss * w_t[rows]).mean()
             loss.backward()
             optimizer.step()
             total += loss.item() * len(rows)
         scheduler.step()
-        auc = group_auc(val[1], forward(model, val[0]), val[2])
+        auc = float("nan") if val is None else group_auc(val[1], forward(model, val[0]), val[2])
         history.append({"epoch": epoch, "train_loss": total / len(y_t), "val_auc": auc})
         log(f"  epoch {epoch:2d}  loss {total / len(y_t):.4f}  val AUC {auc:.4f}")
+        if val is None:
+            continue
         if auc > best_auc:
             best_auc, best_state, waited = auc, copy.deepcopy(model.state_dict()), 0
         else:
             waited += 1
             if patience is not None and waited >= patience:
                 break
+    if val is None:
+        return None, history
     model.load_state_dict(best_state)
     return best_auc, history
 
