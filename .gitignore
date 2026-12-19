@@ -2,6 +2,7 @@
 data/
 results/scores/
 results/weights/
+results/demo/
 *.bin
 
 # 編譯與快取

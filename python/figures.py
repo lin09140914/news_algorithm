@@ -151,7 +151,7 @@ def e2(results, out, split="test"):
     ax.set_xlabel("拿掉這組特徵之後，AUC 下降多少")
     ax.set_xlim(0, ax.get_xlim()[1] * 1.12)
     if len(sources) > 1:
-        ax.legend(frameon=False, loc="lower right", labelcolor=INK)
+        ax.legend(frameon=False, loc="upper right", labelcolor=INK)
     ax.set_title(f"E2 消融（{split}；參數沿用完整特徵的最佳組合，沒有重調）", loc="left", color=INK, fontsize=12)
     style(ax)
     fig.tight_layout()
@@ -201,11 +201,10 @@ def curves(results, out):
         h = json.loads(path.read_text(encoding="utf-8"))
         epochs = [r["epoch"] for r in h]
         auc = [r["val_auc"] for r in h]
-        ax.plot(epochs, auc, color=color, linewidth=2, solid_capstyle="round", label=f"seed {seed}")
         best = int(np.argmax(auc))
+        ax.plot(epochs, auc, color=color, linewidth=2, solid_capstyle="round",
+                label=f"seed {seed}（{auc[best]:.4f}）")  # 三條線很近，標在點旁邊會重疊
         ax.scatter(epochs[best], auc[best], s=64, color=color, edgecolor=SURFACE, linewidth=2, zorder=3)
-        ax.annotate(f"{auc[best]:.4f}", (epochs[best], auc[best]), xytext=(0, 9 if seed != 43 else -16),
-                    textcoords="offset points", ha="center", color=INK, fontsize=10)
     metrics = read(results, "metrics_val.csv")
     if metrics is not None and (metrics.model == "lgbm").any():
         ref = metrics.set_index("model").loc["lgbm", "auc"]
