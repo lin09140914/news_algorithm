@@ -9,6 +9,8 @@
 熱門度是這次曝光之前的累積點擊數。--seed 不讀 scores_*.npy 和 y_*.npy；
 實際點擊只用來標示，不進入算分。
 
+網頁的圓餅圖是這個人全部歷史的類別比例：最多的 5 類，其餘併成「其他」，沒有類別的算「未標籤」。
+
 網頁裡有 MIND 的新聞標題，存在 results/demo/，不可上傳。
 """
 import argparse
@@ -27,6 +29,13 @@ from feat_content import ROOT, read_news
 
 MIN_HISTORY, MIN_CANDIDATES, TOP, RECENT = 5, 10, 5, 5
 NAMES = {"lgbm": "LightGBM", "mlp": "MLP", "popularity": "熱門度"}
+CATEGORY = {"news": "新聞", "sports": "體育", "finance": "財經", "foodanddrink": "美食", "travel": "旅遊",
+            "lifestyle": "生活", "video": "影片", "weather": "天氣", "health": "健康", "autos": "汽車", "tv": "電視",
+            "music": "音樂", "entertainment": "娛樂", "movies": "電影", "kids": "兒童", "middleeast": "中東",
+            "northamerica": "北美", "games": "遊戲"}
+SLICES = 5
+PALETTE = ("#257de0", "#f47230", "#00a37a", "#8e5bd0", "#e0b020")
+OTHER, UNLABELED = ("其他", "#8793a1"), ("未標籤", "#d3d9e0")
 
 
 class Demo:
@@ -45,6 +54,7 @@ class Demo:
         self.eligible = np.flatnonzero((length >= MIN_HISTORY) & (np.diff(self.start) >= MIN_CANDIDATES))
 
         self.news = pd.read_csv(data_dir / "news.csv", usecols=["news_id", "category"])
+        self.news["category"] = self.news.category.fillna("")
         if raw_dir is not None:
             raw = pd.concat([read_news(Path(raw_dir) / s / "news.tsv") for s in ("train", "dev")])
             titles = raw.drop_duplicates("news_id").set_index("news_id").title
@@ -77,8 +87,33 @@ class Demo:
         return {"imp": imp, "time": part.time.iloc[0], "seconds": seconds,
                 "history": self.news.iloc[self.hist[imp][-RECENT:][::-1]],
                 "history_count": len(self.hist[imp]),
+                "slices": category_slices(self.news.category.iloc[self.hist[imp]]),
                 "candidates": self.news.iloc[part.news_idx.to_numpy()].reset_index(drop=True),
                 "clicked": part.label.to_numpy() == 1, "scores": scores, "order": order, "rank": rank}
+
+
+def category_slices(categories):
+    """圓餅圖的每一塊：（名稱, 顏色, 篇數），篇數加起來等於歷史篇數。"""
+    counts = pd.Series(list(categories), dtype=object).value_counts()
+    missing = int(counts.get("", 0))
+    counts = counts.drop("", errors="ignore").sort_index().sort_values(ascending=False, kind="stable")
+    slices = [(f"{CATEGORY.get(c, '')} {c}".strip(), color, int(n))
+              for (c, n), color in zip(counts.iloc[:SLICES].items(), PALETTE)]
+    slices += [(*kind, n) for kind, n in ((OTHER, int(counts.iloc[SLICES:].sum())), (UNLABELED, missing)) if n]
+    return slices
+
+
+def pie(slices):
+    total = sum(n for _, _, n in slices)
+    stops, legend, start = [], [], 0.0
+    for name, color, n in slices:
+        end = start + 100 * n / total
+        stops.append(f"{color} {start:.3f}% {end:.3f}%")
+        legend.append(f'<tr><td><i style="background:{color}"></i>{html.escape(name)}</td>'
+                      f"<td>{n} 篇</td><td>{100 * n / total:.0f}%</td></tr>")
+        start = end
+    return (f'<div class="pie" style="background:conic-gradient({",".join(stops)})"></div>'
+            f'<table class="legend">{"".join(legend)}</table>')
 
 
 def as_text(view, seed):
@@ -104,6 +139,10 @@ STYLE = """
 font:18px/1.4 "Microsoft JhengHei","Segoe UI",sans-serif}
 h1{font-size:28px;margin:0 0 4px}h2{font-size:22px;margin:0 0 10px}.meta{color:var(--soft);margin-bottom:16px}
 .history{background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px 18px;margin-bottom:16px}
+.history{display:grid;grid-template-columns:1fr auto;gap:28px}.taste{display:flex;align-items:center;gap:20px}
+.pie{width:150px;height:150px;border-radius:50%;flex:none}.legend{border-collapse:collapse;font-size:16px}
+.legend td{padding:1px 0 1px 12px;text-align:right;white-space:nowrap}.legend td:first-child{text-align:left;padding-left:0}
+.legend i{display:inline-block;width:13px;height:13px;border-radius:3px;margin-right:8px}
 .history p{margin:4px 0;font-size:17px}.cat{display:inline-block;font-size:14px;color:var(--soft);
 border:1px solid var(--line);border-radius:5px;padding:0 7px;margin-right:8px;background:var(--bg)}
 .cols{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
@@ -140,7 +179,8 @@ def as_html(view, seed):
 <style>{STYLE}</style><body>
 <h1>這位使用者會點哪一篇？</h1>
 <div class="meta">seed {seed}｜{view['time']:%Y-%m-%d %H:%M}｜候選 {len(view['candidates'])} 篇｜現場算分 {view['seconds'] * 1000:.0f} 毫秒</div>
-<div class="history"><h2>他最近點過（共 {view['history_count']} 篇，列 {len(view['history'])} 篇）</h2>{history}</div>
+<div class="history"><div><h2>他最近點過（共 {view['history_count']} 篇，列 {len(view['history'])} 篇）</h2>{history}</div>
+<div><h2>他愛看什麼（全部 {view['history_count']} 篇）</h2><div class="taste">{pie(view['slices'])}</div></div></div>
 <div class="cols">{''.join(columns)}</div>
 <button>揭曉實際點擊（空白鍵）</button>
 <div class="answer"><table><tr><th>實際點擊的新聞</th>{heads}</tr>{answer}</table></div>
