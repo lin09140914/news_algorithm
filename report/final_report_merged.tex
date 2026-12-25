@@ -1,0 +1,535 @@
+% Final project report. Compile with pdfLaTeX, XeLaTeX or Tectonic (run twice for references).
+% Figures: python report/make_figures.py
+\documentclass[conference,letterpaper]{IEEEtran}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage{newtxtext,newtxmath} % Times, as in the sample report
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage{fancyhdr}
+\usepackage{etoolbox}
+\AtBeginEnvironment{tabular}{\footnotesize\setlength{\tabcolsep}{4.5pt}}
+\usepackage{cite}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\hypersetup{pdftitle={Learning to Rank a News Feed: Gradient Boosting versus Neural Models on the MIND Dataset},
+            pdfauthor={Suyan Lin, Tzu-Hsiang Lin}}
+\graphicspath{{figures/}}
+
+\fancypagestyle{report}{%
+  \fancyhf{}%
+  \renewcommand{\headrulewidth}{0pt}%
+  \fancyhead[C]{\small Introduction to Data Science: Report of Final Project}%
+  \fancyfoot[C]{\small\thepage}}
+\pagestyle{report}
+
+\newcommand{\file}[1]{\texttt{\small #1}}
+\newcommand{\ind}{\mathbf{1}}
+
+\setlength{\textfloatsep}{10pt plus 2pt minus 3pt}
+\setlength{\dbltextfloatsep}{10pt plus 2pt minus 3pt}
+
+\begin{document}
+
+\title{Learning to Rank a News Feed:\\
+Gradient Boosting versus Neural Models on the MIND Dataset}
+
+\author{\IEEEauthorblockN{Suyan Lin}
+\IEEEauthorblockA{Dept. of Mathematics\\National Central University}
+\and
+\IEEEauthorblockN{Tzu-Hsiang Lin}
+\IEEEauthorblockA{Dept. of Mathematics\\National Central University}}
+
+\maketitle
+\thispagestyle{report}
+
+\begin{abstract}
+A news feed decides which articles a user sees first. We simulate this decision offline with the public MIND-small click logs: for every impression, we score each candidate article and rank the candidates by score. The main question is whether a neural network (MLP) ranks better than gradient-boosted trees (LightGBM) when both receive the same 97 features and the same training data. On the test day (73,152 impressions), LightGBM reaches an AUC of 0.6989 and the MLP 0.6949. The difference of 0.0040 is small, but its 95\% bootstrap interval, 0.0029 to 0.0051, excludes zero. Both models are far above the popularity baseline (0.5780). The features matter much more than the choice between these two models: removing only the five popularity and time features lowers the AUC by 0.064 for LightGBM and 0.088 for the MLP. User history is the second most important group, followed by article content.
+\end{abstract}
+
+\section{Introduction}
+
+Each time a news page is shown (an \emph{impression}), the user clicks a few articles and ignores the rest. The order matters because users tend to look at the top first. The question behind this project is therefore simple: \emph{which article should be placed first?} To answer it, we predict which candidate articles a user will click and rank the candidates of each impression by the predicted score. Logs from social media platforms are rarely public, so we use the Microsoft News Dataset (MIND)~\cite{mind}, which has this impression--click structure. We do not claim to reproduce the algorithm of any platform.
+
+The project addresses four questions.
+\begin{enumerate}
+  \item With the same features and training data, does an MLP rank better than LightGBM~\cite{lightgbm}, and under what conditions?
+  \item Do models that combine content, user-history and popularity features beat random and popularity ranking?
+  \item How much does each feature group contribute?
+  \item How well do the models work for users with little or no click history (cold start)?
+\end{enumerate}
+
+The methods come from the course: Bayes' theorem with a conjugate prior (L2), Naive Bayes and the perceptron (L4), boosting (L5), and neural networks trained by back-propagation (L6).
+
+This report is organized as follows. Section~\ref{sec:features} describes the data and the feature extraction. Section~\ref{sec:models} introduces the models. Section~\ref{sec:eval} defines the metrics and the bootstrap. Section~\ref{sec:exp} presents the experiments. Finally, Section~\ref{sec:conclusion} gives conclusions and future work.
+
+\section{Data and Feature Extraction}
+\label{sec:features}
+
+\subsection{Dataset and chronological split}
+
+MIND-small contains anonymized logs of Microsoft News. The file \file{behaviors.tsv} gives the user ID, time, click history and displayed articles with click labels of each impression. The file \file{news.tsv} gives the category, subcategory, title and abstract of each article. After loading, we counted 94,057 users, 65,238 articles, 230,117 impressions and 347,727 clicks, which agree with published statistics~\cite{stats}.
+
+Each pair of an impression and a candidate article is one sample with a label $y\in\{0,1\}$. News becomes outdated quickly, so a random split would let a model learn from the future. We therefore split by date, as shown in Table~\ref{tab:data}. The official training set provides our training and validation days, and the official validation set is our test day. All choices were made on the validation day. Only about 4\% of the samples are clicks, so a model that always answers ``no click'' would be right 96\% of the time without ranking anything. For this reason we do not report accuracy.
+
+\begin{table}[!t]
+\caption{Data split (year 2019)}
+\label{tab:data}
+\centering
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+ & Training & Validation & Test \\
+\midrule
+Dates & 11/09--11/13 & 11/14 & 11/15 \\
+Impressions & 126,695 & 30,270 & 73,152 \\
+Samples & 4,621,015 & 1,222,429 & 2,740,998 \\
+Clicks & 189,519 & 46,825 & 111,383 \\
+Click rate & 4.10\% & 3.83\% & 4.06\% \\
+Candidates per impression & 36.5 & 40.4 & 37.5 \\
+Impressions with no history & 1.9\% & 2.6\% & 3.0\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The block diagram of the system is shown in Fig.~\ref{fig:pipeline}.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize, node distance=4mm and 3mm,
+  box/.style={draw, rounded corners=1.5pt, align=center, inner sep=3.5pt, minimum height=8mm},
+  arr/.style={-{Stealth[length=2mm]}, semithick}]
+  \node[box, text width=72mm] (load) {MIND-small: load, expand to samples, split by date};
+  \node[box, text width=21mm, below=of load] (hist) {User history\\(22 features)};
+  \node[box, text width=21mm, left=of hist] (cont) {Content\\(70 features)};
+  \node[box, text width=21mm, right=of hist] (pop) {Popularity, time\\(5 features)};
+  \node[box, text width=72mm, below=of hist] (merge) {Feature matrix, 97 columns};
+  \node[box, text width=33mm, below=of merge, xshift=-19.5mm] (tree) {LightGBM, Naive Bayes};
+  \node[box, text width=33mm, below=of merge, xshift=19.5mm] (nn) {Standardize\\$\rightarrow$ LR, MLP};
+  \node[box, text width=72mm, below=of merge, yshift=-12mm] (eval) {Rank within each impression $\rightarrow$ metrics, bootstrap, demo};
+  \foreach \n in {cont,hist,pop} {\draw[arr] (load.south -| \n) -- (\n); \draw[arr] (\n) -- (merge.north -| \n);}
+  \foreach \n in {tree,nn} {\draw[arr] (merge.south -| \n) -- (\n); \draw[arr] (\n) -- (eval.north -| \n);}
+\end{tikzpicture}
+\caption{Block diagram of the ranking system. The random and popularity baselines do not use the feature matrix.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{Content and user-history features}
+
+Table~\ref{tab:features} lists the features. A title is converted to a TF--IDF vector and reduced to 50 dimensions by truncated SVD, both with scikit-learn~\cite{sklearn}. The TF--IDF vocabulary, the SVD and the category list are fitted on the articles of the official training set without using any click label.
+
+\begin{table}[!t]
+\caption{The 97 input features}
+\label{tab:features}
+\centering
+\begin{tabular}{@{}llr@{}}
+\toprule
+Group & Feature & Columns \\
+\midrule
+Content & Category, one-hot (17 and ``unknown'') & 18 \\
+ & Title vector (TF--IDF, SVD) & 50 \\
+ & Title length, abstract length & 2 \\
+\midrule
+User & $\log(1+\text{number of past clicks})$ & 1 \\
+history & Category distribution of past clicks & 18 \\
+ & Share of candidate's category, subcategory & 2 \\
+ & Mean title similarity to past clicks & 1 \\
+\midrule
+Popularity & Smoothed click-through rate $\hat p$ & 1 \\
+and time & $\log(1+n)$, $\log(1+\text{hours since first shown})$ & 2 \\
+ & Time of day, sine and cosine & 2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The title similarity is the mean cosine similarity between the candidate vector $\mathbf{c}$ and the vectors $\mathbf{h}_1,\dots,\mathbf{h}_K$ of the last $K\le 50$ clicked articles. Because
+\begin{equation}
+\frac{1}{K}\sum_{j=1}^{K}\frac{\mathbf{c}^{\top}\mathbf{h}_j}{\|\mathbf{c}\|\,\|\mathbf{h}_j\|}
+=\frac{\mathbf{c}^{\top}}{\|\mathbf{c}\|}\left(\frac{1}{K}\sum_{j=1}^{K}\frac{\mathbf{h}_j}{\|\mathbf{h}_j\|}\right),
+\label{eq:cos}
+\end{equation}
+the mean in parentheses is computed only once per impression. All history features are zero for a user without history.
+
+\subsection{Bayesian smoothing of the click-through rate}
+
+An article with one click in one impression has a raw click-through rate (CTR) of 100\%, which is not reliable. We model the CTR $p$ of an article with a prior $p\sim\mathrm{Beta}(\alpha,\beta)$. Given $c$ clicks in $n$ impressions, the posterior is
+\begin{equation}
+f(p\mid c)\propto p^{c}(1-p)^{n-c}\,p^{\alpha-1}(1-p)^{\beta-1},
+\label{eq:posterior}
+\end{equation}
+which is $\mathrm{Beta}(\alpha+c,\;\beta+n-c)$. Its mean is the smoothed CTR
+\begin{equation}
+\hat p=\frac{c+\alpha}{n+\alpha+\beta}.
+\label{eq:smooth}
+\end{equation}
+The parameters are estimated by the method of moments. Let $\mu$ and $v$ be the mean and variance of the raw CTRs of the 5,113 training articles with at least 20 impressions. Then
+\begin{equation}
+\alpha+\beta=\frac{\mu(1-\mu)}{v}-1,\qquad \alpha=\mu(\alpha+\beta).
+\label{eq:moments}
+\end{equation}
+We obtain $\alpha=0.740$ and $\beta=19.599$. A new article thus starts at $\hat p=3.6\%$, and the prior has the weight of about 20 impressions. Since $v$ also includes binomial sampling noise, $\alpha+\beta$ is somewhat underestimated and the smoothing is slightly weak.
+
+\subsection{Preventing leakage}
+\label{sec:leakage}
+
+The counts $n$ and $c$ and the first display time use only impressions \emph{strictly earlier} than the current one. Impressions with the same timestamp are excluded. On the test day, the counts continue to accumulate from earlier test impressions, as they would in an online system. This makes the popularity features strong, so our scores should not be compared directly with papers that do not use such counts.
+
+To verify the rule, we shuffled all labels after a cutoff time and recomputed the features. With the cutoff at the median sample time, no feature row at or before the cutoff changed, while 4,144,156 later rows did.
+
+\section{Models}
+\label{sec:models}
+
+All models are \emph{pointwise}: they are trained to classify single samples, and their scores are then sorted within each impression.
+
+\subsection{Baselines and reference models}
+
+\emph{Random} assigns random scores. \emph{Popularity} ranks by the number of clicks before the impression. \emph{Naive Bayes} assumes that the features are independent and Gaussian given the label, and ranks by the log-odds.
+
+\emph{Logistic regression} (LR) predicts $\hat y=\sigma(\mathbf{w}^{\top}\mathbf{x}+b)$ with $\sigma(z)=1/(1+e^{-z})$. We minimize the weighted cross-entropy with an $L_2$ penalty,
+\begin{equation}
+L=-\frac{1}{m}\sum_{i=1}^{m}s_i\bigl[y_i\log\hat y_i+(1-y_i)\log(1-\hat y_i)\bigr]+\frac{\lambda}{2}\|\mathbf{w}\|^2,
+\label{eq:loss}
+\end{equation}
+where $s_i$ is the sample weight. Let $z_i=\mathbf{w}^{\top}\mathbf{x}_i+b$. Since $\sigma'(z)=\sigma(z)(1-\sigma(z))$, the derivative of the $i$-th term of the sum with respect to $z_i$ simplifies to
+\begin{equation}
+\delta_i=s_i(\hat y_i-y_i),
+\label{eq:delta}
+\end{equation}
+and therefore
+\begin{equation}
+\nabla_{\mathbf{w}}L=\frac{1}{m}X^{\top}\boldsymbol{\delta}+\lambda\mathbf{w},\qquad
+\frac{\partial L}{\partial b}=\frac{1}{m}\sum_{i=1}^{m}\delta_i .
+\label{eq:lrgrad}
+\end{equation}
+
+LR has a structural limit in this task. The time of day (2 columns), the history length (1) and the category distribution of the history (18) have the same value for all candidates of an impression. In a linear model, these 21 columns add the same constant to every candidate and cannot change the ranking. They are useful only to a model that can combine them with article features, such as LightGBM or an MLP.
+
+\subsection{Multilayer perceptron}
+
+The MLP has one hidden layer with 64 ReLU units, which gives 6,337 parameters. For a batch $X$ of $m$ rows,
+\begin{equation}
+Z=XW_1+\mathbf{1}\mathbf{b}_1^{\top},\quad H=\max(0,Z),\quad \hat{\mathbf{y}}=\sigma(HW_2+b_2).
+\label{eq:forward}
+\end{equation}
+The output error is $\boldsymbol{\delta}_2=\boldsymbol{\delta}$ from Eq.~\eqref{eq:delta}. Back-propagation gives
+\begin{align}
+\nabla_{W_2}L&=\tfrac{1}{m}H^{\top}\boldsymbol{\delta}_2+\lambda W_2, \label{eq:bp1}\\
+\Delta_1&=(\boldsymbol{\delta}_2W_2^{\top})\odot\ind[Z>0], \label{eq:bp2}\\
+\nabla_{W_1}L&=\tfrac{1}{m}X^{\top}\Delta_1+\lambda W_1. \label{eq:bp3}
+\end{align}
+The error is passed back through $W_2$, and units that are not active receive no gradient. LR is the same network without the hidden layer. Both are implemented in PyTorch~\cite{pytorch} with one training loop, and the gradients are computed by automatic differentiation. The MLP weights use He initialization~\cite{he}, and the inputs are standardized with the training mean and standard deviation.
+
+\subsection{LightGBM}
+
+Gradient boosting~\cite{friedman} adds trees one at a time, $F_t(\mathbf{x})=F_{t-1}(\mathbf{x})+\eta f_t(\mathbf{x})$, and each new tree corrects the errors of the current model. For the weighted logistic loss, the first and second derivatives with respect to $F(\mathbf{x}_i)$ are
+\begin{equation}
+g_i=s_i(\hat y_i-y_i),\qquad h_i=s_i\hat y_i(1-\hat y_i).
+\label{eq:gh}
+\end{equation}
+With $G=\sum g_i$ and $H=\sum h_i$ over the samples in a leaf, the best leaf value is $-G/H$. A leaf is split into a left part $L$ and a right part $R$ where the gain
+\begin{equation}
+\mathrm{Gain}=\frac12\left[\frac{G_L^2}{H_L}+\frac{G_R^2}{H_R}-\frac{(G_L+G_R)^2}{H_L+H_R}\right]
+\label{eq:gain}
+\end{equation}
+is largest. (We use the default setting without leaf regularization.) LightGBM~\cite{lightgbm} searches for splits on histograms of the features and always grows the leaf with the largest gain. Note that $g_i$ is the same quantity as $\delta_i$ in Eq.~\eqref{eq:delta}: both main models follow the same error signal, one with trees and the other with matrix weights.
+
+\subsection{Training}
+
+Only about 4\% of the samples are clicks. Following the comparison in Section~\ref{sec:imbalance}, we set $s_i=23.4$ for clicks and $s_i=1$ otherwise, where 23.4 is the ratio of non-clicks to clicks in the training set. The outputs are then no longer click probabilities, and we use them only for ranking.
+
+LightGBM and the MLP were each tuned over 27 combinations by validation AUC. Table~\ref{tab:params} shows the search ranges and the selected values.
+
+\begin{table}[!t]
+\caption{Training parameters (selected values in bold)}
+\label{tab:params}
+\centering
+\begin{tabular}{@{}ll@{}}
+\toprule
+\multicolumn{2}{@{}l}{\textit{LightGBM}} \\
+Leaves per tree & \textbf{15}, 31, 63 \\
+Learning rate $\eta$ & 0.03, 0.05, \textbf{0.1} \\
+Minimum samples per leaf & 20, 100, \textbf{500} \\
+Number of trees & 849 (early stopping, patience 50) \\
+\midrule
+\multicolumn{2}{@{}l}{\textit{MLP}} \\
+Learning rate & 0.01, \textbf{0.05}, 0.1 \\
+Weight decay $\lambda$ & 0, $10^{-4}$, $\mathbf{10^{-3}}$ \\
+Hidden units & 32, \textbf{64}, 128 \\
+Optimizer & SGD, momentum 0.9, batch size 1024 \\
+Learning-rate decay & $\times 0.7$ per epoch \\
+Training length & 20 epochs, keep the best validation AUC \\
+Random seeds & 42, 43, 44 \\
+\midrule
+\multicolumn{2}{@{}l}{\textit{LR} (other settings as for the MLP, seed 42)} \\
+Learning rate & 0.01, 0.05, \textbf{0.1} \\
+Weight decay $\lambda$ & 0, $\mathbf{10^{-4}}$, $10^{-3}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Evaluation Method}
+\label{sec:eval}
+
+Every metric is computed for each impression separately and then averaged over impressions, because a user only sees the order within one impression. Let $P$ be the set of clicked candidates and $r_i$ the rank of candidate $i$.
+
+\begin{itemize}
+  \item \textbf{AUC}: the probability that a random clicked article is ranked above a random non-clicked one. A tie counts as one half.
+  \item \textbf{MRR}: $\frac{1}{|P|}\sum_{i\in P}1/r_i$, the definition used by MIND.
+  \item \textbf{nDCG@$k$}~\cite{ndcg}, for $k=5$ and $10$:
+  \begin{equation}
+  \mathrm{nDCG@}k=\frac{\sum_{i\in P,\,r_i\le k}1/\log_2(r_i+1)}{\sum_{j=1}^{\min(|P|,k)}1/\log_2(j+1)} .
+  \label{eq:ndcg}
+  \end{equation}
+  \item \textbf{Hit@5}: 1 if at least one clicked article is in the top five, and 0 otherwise.
+\end{itemize}
+For all metrics except AUC, ties are broken at random with a fixed seed, so that the original file order cannot affect the result.
+
+Table~\ref{tab:example} shows an example with ten candidates and one click. If the clicked article is ranked third, it is above seven of the nine non-clicked articles, so the AUC is $7/9$. A random order has an expected AUC of 0.5 and a perfect order has 1. AUC looks at the whole list, while nDCG@5 and Hit@5 only look at the first positions, which a user sees first.
+
+\begin{table}[!t]
+\caption{Metric example: ten candidates, one clicked}
+\label{tab:example}
+\centering
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Rank of the clicked article & 3 & 8 \\
+\midrule
+AUC & $7/9=0.78$ & $2/9=0.22$ \\
+MRR & $1/3=0.33$ & $1/8=0.13$ \\
+nDCG@5 & $1/\log_2 4=0.50$ & 0 \\
+Hit@5 & 1 & 0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+To judge whether a difference between two models is only noise, we use a bootstrap~\cite{bootstrap} with 2,000 rounds. Impressions of the same user are correlated, so each round resamples \emph{users} with replacement and keeps all impressions of each selected user. The 2.5 and 97.5 percentiles of the mean difference give a 95\% interval. The metrics of the MLP are first averaged over its three seeds.
+
+\section{Experiments}
+\label{sec:exp}
+
+\subsection{Class imbalance}
+\label{sec:imbalance}
+
+We compared three treatments of the class imbalance on the validation day, using default parameters and seed 42. Down-sampling keeps all clicks and four non-clicks per click. The rule, fixed in advance, was to choose the treatment with the best mean AUC of the two main models and to use it for all models.
+
+\begin{table}[!t]
+\caption{Class-imbalance treatments (validation AUC)}
+\label{tab:imbalance}
+\centering
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Treatment & LightGBM & MLP & Mean \\
+\midrule
+No adjustment & 0.6920 & 0.6848 & 0.6884 \\
+Down-sampling (1:4) & \textbf{0.6947} & 0.6854 & 0.6901 \\
+Class weights & 0.6943 & \textbf{0.6875} & \textbf{0.6909} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+As shown in Table~\ref{tab:imbalance}, class weights were selected, but the three treatments are practically equal. The margin over down-sampling is only 0.0008. The MLP runs also used our first stopping rule, which we changed later (Section~\ref{sec:tuning}). When we repeated the MLP with three seeds, the same rule would have selected down-sampling. This is reasonable because a ranking depends only on the order of the scores, not on their absolute level.
+
+\subsection{Tuning and convergence}
+\label{sec:tuning}
+
+Tuning had a small effect. The 27 LightGBM combinations have validation AUCs between 0.692 and 0.696, and those of the MLP are between 0.681 and 0.694. For the MLP, weight decay was the most important parameter: the mean AUC is 0.690 with $\lambda=10^{-3}$ and 0.685 with the two smaller values. All nine LR settings lie between 0.6737 and 0.6739, as expected for a convex problem.
+
+Fig.~\ref{fig:curves} shows the validation AUC of the three final MLP runs. The curves fluctuate in the first epochs. This caused a problem in our first version, which stopped after three epochs without improvement: seed 43 stopped at epoch 4 with an AUC of 0.6805, but reached 0.6906 when it was trained for all 20 epochs. (These two runs were made on our second computer, so the value differs slightly from Fig.~\ref{fig:curves}.) We therefore replaced early stopping with a fixed length of 20 epochs and repeated the tuning. Otherwise, we would have underestimated the MLP because of the stopping rule.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{curves.pdf}
+\caption{Validation AUC of the MLP during training. Markers show the selected epochs. The dashed line is the validation AUC of LightGBM.}
+\label{fig:curves}
+\end{figure}
+
+\subsection{Model comparison}
+
+Table~\ref{tab:main} gives the results on the test day.
+
+\begin{table*}[!t]
+\caption{Results on the test day (73,152 impressions)}
+\label{tab:main}
+\centering
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Model & AUC & MRR & nDCG@5 & nDCG@10 & Hit@5 \\
+\midrule
+LightGBM & \textbf{0.6989} & \textbf{0.3447} & \textbf{0.3829} & \textbf{0.4442} & \textbf{0.6114} \\
+MLP (mean $\pm$ s.d., 3 seeds) & $0.6949\pm0.0020$ & $0.3358\pm0.0020$ & $0.3720\pm0.0023$ & $0.4358\pm0.0020$ & $0.5991\pm0.0025$ \\
+Logistic regression & 0.6823 & 0.3370 & 0.3707 & 0.4326 & 0.5902 \\
+Popularity & 0.5780 & 0.2694 & 0.2908 & 0.3521 & 0.4933 \\
+Naive Bayes & 0.5762 & 0.2648 & 0.2854 & 0.3466 & 0.4857 \\
+Random & 0.5002 & 0.2197 & 0.2239 & 0.2870 & 0.3885 \\
+\midrule
+LightGBM $-$ MLP & $+0.0040$ & $+0.0089$ & $+0.0110$ & $+0.0084$ & $+0.0123$ \\
+95\% bootstrap interval & [0.0029, 0.0051] & [0.0077, 0.0103] & [0.0097, 0.0124] & [0.0073, 0.0096] & [0.0101, 0.0146] \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\emph{LightGBM versus MLP.} LightGBM is better on all five metrics, and none of the intervals contains zero. It is also better than each single MLP seed on every metric, and it leads on the validation day as well ($+0.0062$ in AUC, interval 0.0049 to 0.0076). However, the difference is small: 0.0040 in AUC and 0.0110 in nDCG@5. The answer to our main question is that the MLP is not better than LightGBM on these features, but it is close. A possible reason is that our features mix counts, rates, one-hot columns and text vectors. Trees need no scaling and can split on each column directly, and they often outperform neural networks on such tabular data~\cite{grinsztajn}.
+
+\emph{Comparison with the baselines.} LightGBM, the MLP and LR are all more than 0.10 above popularity in AUC. With LightGBM, 61.1\% of the impressions have a clicked article in the top five, compared with 49.3\% for popularity.
+
+\emph{Naive Bayes} is slightly below popularity although it uses all 97 features. Its assumptions do not hold here: one-hot columns are not Gaussian, and many features are strongly correlated.
+
+\emph{LR versus MLP.} The MLP is 0.0127 higher in AUC, but only 0.0012 higher in nDCG@5, and it is 0.0013 lower in MRR. The bootstrap interval of the AUC difference, 0.0113 to 0.0140, excludes zero, but that of nDCG@5, $-0.0004$ to $0.0027$, does not. On the validation day, however, the MLP was clearly better in nDCG@5 as well ($+0.0183$, interval 0.0162 to 0.0203). The hidden layer thus improves the overall order, but we cannot claim that it reliably improves the first few positions.
+
+\subsection{Ablation study}
+
+We removed one feature group at a time and trained LightGBM and the MLP again with the same parameters. As shown in Fig.~\ref{fig:ablation} and Table~\ref{tab:ablation}, both models give the same order of importance in AUC: popularity and time, then user history, then content. The largest loss comes from the smallest group, which has only five columns.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{ablation.pdf}
+\caption{Loss of test AUC when one feature group is removed. The number of columns is given in parentheses.}
+\label{fig:ablation}
+\end{figure}
+
+\begin{table}[!t]
+\caption{Ablation results on the test day}
+\label{tab:ablation}
+\centering
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+ & \multicolumn{2}{c}{LightGBM} & \multicolumn{2}{c}{MLP (3 seeds)} \\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+Removed group & AUC & nDCG@5 & AUC & nDCG@5 \\
+\midrule
+None & 0.6989 & 0.3829 & 0.6949 & 0.3720 \\
+Content & 0.6901 & 0.3784 & 0.6905 & 0.3789 \\
+User history & 0.6604 & 0.3373 & 0.6512 & 0.3333 \\
+Popularity and time & 0.6351 & 0.3271 & 0.6074 & 0.2929 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Popularity alone is not sufficient: ranking by past clicks reaches an AUC of only 0.5780. Raw click counts favor articles that have been online for a long time. The feature group also contains the number of impressions and the age of the article, so a model can separate a high click rate from a long exposure. The groups also overlap: the category of an article, for example, is used in both the content and the history features. The losses therefore cannot be added up as shares of the total performance.
+
+One result is not stable. Without the content features, the nDCG@5 of the MLP \emph{increases} by 0.0070 on the test day, but it decreases from 0.3392 to 0.3295 on the validation day. We conclude only that the benefit of the content features for the MLP is not consistent.
+
+\subsection{Cold start}
+
+We grouped the impressions by the number of articles in the user's click history. Fig.~\ref{fig:coldstart}(a) shows that the three trained models improve with longer histories. LightGBM increases from 0.6399 without history to 0.7153 with more than 20 articles. The popularity baseline does not use the history and stays between 0.563 and 0.581, so the advantage of LightGBM over popularity grows from 0.077 to 0.139. This agrees with our hypothesis that history features help users with long histories most, but we did not repeat the ablation within each group to test it directly. The nDCG@5 does not increase in the same way (0.3912 for 1--5 articles and 0.3799 for more than 20), because the candidate lists of the groups differ: even a random order drops from 0.2616 to 0.2040. The nDCG@5 values of different groups should therefore not be compared directly.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\textwidth]{coldstart.pdf}
+\caption{Cold-start analysis. (a) Test AUC by the length of the click history. (b) AUC difference between LightGBM and the MLP on the validation and test days. The bars are 95\% bootstrap intervals over users.}
+\label{fig:coldstart}
+\end{figure*}
+
+Fig.~\ref{fig:coldstart}(b) shows where the two main models differ. On the test day, the largest difference, $+0.0093$, is in the group without history. It would be easy to conclude that LightGBM is especially good at cold start. However, the same group shows only $+0.0004$ on the validation day, with an interval from $-0.0093$ to $0.0095$, so this finding was not reproduced. The clearest result is for users with more than 20 articles, where LightGBM is better on both days ($+0.0078$ and $+0.0059$).
+
+\subsection{Label-shuffling test}
+
+To check the training and evaluation programs, we shuffled the training labels within each impression, trained the models again on 10\% of the training impressions, and repeated this with 10 seeds. If the programs are correct, the test AUC should fall to about 0.50. We required a mean within $0.50\pm0.03$.
+
+\begin{table}[!t]
+\caption{Test AUC after shuffling the training labels}
+\label{tab:shuffle}
+\centering
+\begin{tabular}{@{}llcc@{}}
+\toprule
+Weighting & Model & Shuffled (mean $\pm$ s.d.) & Original \\
+\midrule
+Class weights & LightGBM & $0.5693\pm0.0092$ & 0.6834 \\
+ & MLP & $0.5890\pm0.0060$ & 0.6894 \\
+ & LR & $0.5960\pm0.0030$ & 0.6799 \\
+\midrule
+Balanced in each & LightGBM & $0.5060\pm0.0137$ & 0.6768 \\
+impression & MLP & $0.5023\pm0.0160$ & 0.6879 \\
+ & LR & $0.4915\pm0.0246$ & 0.6875 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+As shown in Table~\ref{tab:shuffle}, the test first \emph{failed} for all models. The reason is in the test itself. Shuffling within an impression does not change the click rate of that impression, so a model can still learn which articles appear in impressions with a high click rate. We then gave the clicks and the non-clicks of each impression the same total weight, which removes this signal. The AUC of all three models returned to about 0.50, which supports our explanation. This test cannot detect labels that leak into the features. That is checked separately in Section~\ref{sec:leakage}.
+
+\section{Conclusions and Future Work}
+\label{sec:conclusion}
+
+We built an offline news-ranking system on MIND-small and compared LightGBM with an MLP on identical features. The answers to our four questions are as follows. (1) The MLP is not better than LightGBM. LightGBM leads by 0.0040 in AUC, and the lead is most reliable for users with long histories. (2) LightGBM, the MLP and LR clearly beat random and popularity ranking, but Naive Bayes does not beat popularity. (3) Popularity and time features contribute most, then user history, then content. (4) All trained models are weaker for users with little history, and we found no reliable evidence that either main model handles cold start better.
+
+So which article should be placed first? In our experiment, knowing how popular an article is at that moment and what the user has read before was worth much more than replacing one model by the other.
+
+Compared with our proposal, we did not implement the simplified NRMS~\cite{nrms}, the SHAP explanations~\cite{shap} or the Streamlit page. We gave priority to a fair and verified main comparison, added the bootstrap intervals and the label-shuffling test, and built an offline demo page instead.
+
+There are five issues that should be improved.
+
+First, the bootstrap intervals describe the change of users, not the change from retraining. LightGBM was trained with one seed only. In addition, the same MLP seed gave validation AUCs that differed by up to 0.004 between our two computers because of floating-point differences. All reported scores therefore come from one computer. Both models should be trained with more seeds and tested on more days. The selected values of all three LightGBM parameters and of the MLP weight decay also lie at the edge of the search range. We did not extend the ranges, to keep 27 trials for each model.
+
+Second, we only observe clicks on articles that were displayed, and a missing click does not always mean a lack of interest. The data are also news articles without likes, shares or reading time. An offline improvement may not hold online, and an online experiment would be needed to confirm it.
+
+Third, the strongest features need click counts that are updated continuously. Their value would decrease if the counts were delayed. The age of an article is also measured from its first appearance in the logs, since the publication time is not available.
+
+Fourth, our models classify single samples, while the metrics evaluate a ranking. A ranking objective such as LambdaRank~\cite{lambdarank} would optimize the order directly.
+
+Fifth, content was the weakest group, and a 50-dimensional TF--IDF vector keeps little of the meaning of a title. A model that learns from the words, such as NRMS, could show whether neural networks gain an advantage when they are not limited to hand-crafted features. This is the most interesting next step for our main question.
+
+\begin{thebibliography}{99}
+\bibitem{mind} F. Wu \emph{et al.}, ``MIND: A large-scale dataset for news recommendation,'' in \emph{Proc. ACL}, 2020, pp. 3597--3606.
+\bibitem{lightgbm} G. Ke \emph{et al.}, ``LightGBM: A highly efficient gradient boosting decision tree,'' in \emph{Proc. NeurIPS}, 2017.
+\bibitem{stats} D. Liu, D. Greene, I. Li, X. Jiang, and R. Dong, ``Topic-centric explanations for news recommendation,'' arXiv:2306.07506, 2023.
+\bibitem{sklearn} F. Pedregosa \emph{et al.}, ``Scikit-learn: Machine learning in Python,'' \emph{J. Mach. Learn. Res.}, vol. 12, pp. 2825--2830, 2011.
+\bibitem{pytorch} A. Paszke \emph{et al.}, ``PyTorch: An imperative style, high-performance deep learning library,'' in \emph{Proc. NeurIPS}, 2019.
+\bibitem{he} K. He, X. Zhang, S. Ren, and J. Sun, ``Delving deep into rectifiers: Surpassing human-level performance on ImageNet classification,'' in \emph{Proc. ICCV}, 2015, pp. 1026--1034.
+\bibitem{friedman} J. H. Friedman, ``Greedy function approximation: A gradient boosting machine,'' \emph{Ann. Statist.}, vol. 29, no. 5, pp. 1189--1232, 2001.
+\bibitem{ndcg} K. J\"arvelin and J. Kek\"al\"ainen, ``Cumulated gain-based evaluation of IR techniques,'' \emph{ACM Trans. Inf. Syst.}, vol. 20, no. 4, pp. 422--446, 2002.
+\bibitem{bootstrap} B. Efron and R. J. Tibshirani, \emph{An Introduction to the Bootstrap}. New York: Chapman \& Hall, 1993.
+\bibitem{grinsztajn} L. Grinsztajn, E. Oyallon, and G. Varoquaux, ``Why do tree-based models still outperform deep learning on typical tabular data?'' in \emph{Proc. NeurIPS, Datasets and Benchmarks Track}, 2022.
+\bibitem{nrms} C. Wu, F. Wu, S. Ge, T. Qi, Y. Huang, and X. Xie, ``Neural news recommendation with multi-head self-attention,'' in \emph{Proc. EMNLP-IJCNLP}, 2019, pp. 6389--6394.
+\bibitem{shap} S. M. Lundberg and S.-I. Lee, ``A unified approach to interpreting model predictions,'' in \emph{Proc. NeurIPS}, 2017.
+\bibitem{lambdarank} C. J. C. Burges, ``From RankNet to LambdaRank to LambdaMART: An overview,'' Microsoft Research, Tech. Rep. MSR-TR-2010-82, 2010.
+\end{thebibliography}
+
+\appendices
+
+\section{Demo Program}
+
+The program \file{demo.py} replays one impression of the test day. The input is an integer seed, which selects an impression with at least five articles in the history and at least ten candidates. The program computes the LightGBM and MLP scores at that moment without reading the click labels for scoring, and creates a web page that works offline. A video of the demo is available at \url{https://youtu.be/vYT2kRsa7Jw}, and the code is available at \url{https://github.com/lin09140914/news_algorithm}. The repository contains no MIND data.
+
+\begin{itemize}
+  \item \emph{User panel}: the recently clicked articles and a pie chart of the categories in the click history.
+  \item \emph{Ranking panel}: the top five articles of LightGBM, the MLP and popularity, side by side.
+  \item \emph{Reveal button}: marks the articles that were really clicked and shows their rank in each model.
+\end{itemize}
+
+Table~\ref{tab:demo} shows two examples. In the first, both models rank most of the clicked articles higher than popularity does. In the second, popularity is better, because the user clicked a popular article outside the usual interests (11 of the 14 articles in the history are in the category ``news''). The examples only illustrate the program; the comparison of the models is based on Table~\ref{tab:main}. We do not print a screenshot because the page contains article titles from MIND, which we may not redistribute.
+
+\begin{table}[!h]
+\caption{Rank of the clicked articles in two demo impressions}
+\label{tab:demo}
+\centering
+\begin{tabular}{@{}llccc@{}}
+\toprule
+Impression & Clicked article & LightGBM & MLP & Popularity \\
+\midrule
+Seed 500 & movies & 3 & 6 & 18 \\
+(48 candidates) & tv & 9 & 5 & 6 \\
+ & entertainment & 10 & 14 & 33 \\
+\midrule
+Seed 7 & lifestyle & 6 & 6 & 1 \\
+(13 candidates) & & & & \\
+\bottomrule
+\end{tabular}
+
+\vspace{2pt}
+{\footnotesize MLP with seed 42, on the same computer as Table~\ref{tab:main}. The ranks can differ slightly on other computers.}
+\end{table}
+
+\section{Program Verification}
+
+The main programs have test files, and all 12 test files pass. For five candidates with one click at rank 2, the evaluation program returns the values computed by hand: AUC 0.75, MRR 0.5, nDCG@5 0.631 and Hit@5 1. Eq.~\eqref{eq:smooth} with $\alpha=2$, $\beta=48$, $c=1$ and $n=2$ gives $3/52$. Our PyTorch LR and scikit-learn differ by less than 0.005 in validation AUC. For 20 demo impressions, the scores computed by the demo and the stored scores differ by less than $10^{-5}$.
+
+\section{Division of Work}
+
+\emph{Suyan Lin}: content and user-history features, LR, MLP, parameter tuning, ablation and label-shuffling test of the neural models, and result figures.
+
+\emph{Tzu-Hsiang Lin}: data loading and splitting, popularity and time features, baselines, LightGBM with its tuning, ablation and label-shuffling test, evaluation program, class-imbalance comparison, cold-start analysis, bootstrap, and demo.
+
+\end{document}
